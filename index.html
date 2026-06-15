@@ -1,0 +1,467 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Ball Fight - 신규 스킬 시스템</title>
+    <style>
+        body {
+            margin: 0;
+            background-color: #111;
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            height: 100vh;
+            overflow: hidden;
+            color: white;
+            font-family: 'Malgun Gothic', sans-serif;
+        }
+        #gameContainer {
+            position: relative;
+            text-align: center;
+        }
+        canvas {
+            border: 4px solid #fff;
+            background-color: #222;
+            display: block;
+        }
+        #menuOverlay {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 600px;
+            height: 600px;
+            background-color: rgba(17, 17, 17, 0.95);
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            box-sizing: border-box;
+            padding: 20px;
+        }
+        .selection-box {
+            display: flex;
+            justify-content: space-around;
+            width: 100%;
+            margin-bottom: 30px;
+        }
+        .team-select {
+            background: #222;
+            border: 2px solid #444;
+            border-radius: 10px;
+            padding: 15px;
+            width: 43%;
+        }
+        .team-select.red { border-color: #ff4757; }
+        .team-select.blue { border-color: #1e90ff; }
+        
+        select {
+            width: 100%;
+            padding: 10px;
+            font-size: 15px;
+            background: #333;
+            color: #fff;
+            border: 1px solid #555;
+            border-radius: 5px;
+            margin-top: 10px;
+            cursor: pointer;
+        }
+        #startBtn {
+            padding: 15px 50px;
+            font-size: 24px;
+            font-weight: bold;
+            color: #fff;
+            background-color: #2ed573;
+            border: none;
+            border-radius: 8px;
+            cursor: pointer;
+            box-shadow: 0 4px 15px rgba(0,0,0,0.5);
+            transition: 0.2s;
+        }
+        #startBtn:hover {
+            background-color: #26af5f;
+            scale: 1.05;
+        }
+    </style>
+</head>
+<body>
+
+<div id="gameContainer">
+    <canvas id="gameCanvas" width="600" height="700"></canvas>
+    
+    <div id="menuOverlay">
+        <h1 style="margin-bottom: 40px; text-shadow: 0 0 10px #fff;">BALL FIGHT</h1>
+        
+        <div class="selection-box">
+            <div class="team-select red">
+                <h3 style="color: #ff4757; margin: 0;">RED TEAM</h3>
+                <select id="redCharSelect">
+                    <option value="laser">레이저 마스터 (5초 주기 레이저 / 대미지 10)</option>
+                    <option value="sword">소드 마스터 (회전 칼날 대미지 5 / 7초 주기 가속)</option>
+                </select>
+            </div>
+            
+            <div class="team-select blue">
+                <h3 style="color: #1e90ff; margin: 0;">BLUE TEAM</h3>
+                <select id="blueCharSelect">
+                    <option value="laser">레이저 마스터 (5초 주기 레이저 / 대미지 10)</option>
+                    <option value="sword">소드 마스터 (회전 칼날 대미지 5 / 7초 주기 가속)</option>
+                </select>
+            </div>
+        </div>
+        
+        <button id="startBtn" onclick="startGame()">게임 시작</button>
+    </div>
+</div>
+
+<script>
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+const menuOverlay = document.getElementById('menuOverlay');
+const startBtn = document.getElementById('startBtn');
+
+let gameActive = false;
+let balls = [];
+const teamColors = { red: '#ff4757', blue: '#1e90ff' };
+
+let shakeDuration = 0; 
+let shakeIntensity = 0;
+let freezeFrames = 0; 
+
+// 공 크기는 65로 일통 통일
+const BALL_RADIUS = 65;
+const BASE_SPEED = 4;
+
+class Ball {
+    constructor(x, y, color, team, type) {
+        this.x = x;
+        this.y = y;
+        this.radius = BALL_RADIUS;
+        this.color = color;
+        this.team = team;
+        this.maxHp = 100;
+        this.hp = 100;
+        this.type = type; // 'laser' 또는 'sword'
+        
+        const angle = Math.random() * Math.PI * 2;
+        this.vx = Math.cos(angle) * BASE_SPEED;
+        this.vy = Math.sin(angle) * BASE_SPEED;
+
+        // --- 스킬 관련 타이머 및 변수 세팅 ---
+        this.skillTimer = 0;
+        if (this.type === 'laser') {
+            this.skillCooldown = 5 * 60; // 5초 (60fps 기준 300프레임)
+            this.laserActiveFrame = 0;   // 레이저 그려줄 프레임 타이머
+        } else if (this.type === 'sword') {
+            this.skillCooldown = 7 * 60; // 7초 (420프레임)
+            this.swordAngle = 0;         // 칼날 현재 각도
+            this.swordSpeed = 0.05;      // 칼날 기본 회전 속도
+            this.swordBoostTimer = 0;    // 칼날 과부하 가속 타이머
+            this.swordHitCooldown = 0;   // 칼날 타격 내부 쿨타임 (연속 다단히트 방지)
+            this.swordRadius = 30;       // 칼날 자체 크기
+            this.swordDistance = 110;    // 공 중심으로부터 칼날까지의 거리
+        }
+    }
+
+    draw() {
+        if (this.hp <= 0) return;
+
+        // 1. 본체 그리기
+        ctx.beginPath();
+        ctx.arc(this.x, this.y, this.radius, 0, Math.PI * 2);
+        if (freezeFrames > 0) {
+            ctx.fillStyle = '#ffffff';
+        } else {
+            ctx.fillStyle = this.color;
+        }
+        ctx.fill();
+        ctx.closePath();
+
+        // 2. 머리 위 스킬 게이지 바 표시
+        const barWidth = 80;
+        const barHeight = 6;
+        const bx = this.x - barWidth / 2;
+        const by = this.y - this.radius - 15;
+        
+        ctx.fillStyle = '#444';
+        ctx.fillRect(bx, by, barWidth, barHeight);
+        
+        ctx.fillStyle = (this.skillTimer >= this.skillCooldown) ? '#ffadea' : '#ffda44';
+        const progress = Math.min(1, this.skillTimer / this.skillCooldown);
+        ctx.fillRect(bx, by, barWidth * progress, barHeight);
+
+        // 3. 캐릭터별 고유 스킬 및 무기 그래픽 묘사
+        if (this.type === 'sword') {
+            // 회전하는 칼날 그리기
+            const swordX = this.x + Math.cos(this.swordAngle) * this.swordDistance;
+            const swordY = this.y + Math.sin(this.swordAngle) * this.swordDistance;
+
+            ctx.save();
+            ctx.translate(swordX, swordY);
+            ctx.rotate(this.swordAngle + Math.PI/4); // 도는 방향 정렬
+            
+            // 칼날 디자인 (스킬 켜지면 붉게 타오름)
+            ctx.fillStyle = this.swordBoostTimer > 0 ? '#ff3333' : '#e0e0e0';
+            ctx.strokeStyle = '#fff';
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            ctx.moveTo(0, -this.swordRadius);
+            ctx.lineTo(10, 0);
+            ctx.lineTo(3, 5);
+            ctx.lineTo(-3, 5);
+            ctx.lineTo(-10, 0);
+            ctx.closePath();
+            ctx.fill();
+            ctx.stroke();
+            ctx.restore();
+        }
+
+        if (this.type === 'laser' && this.laserActiveFrame > 0) {
+            // 레이저 빔 그리기 (타겟 상대방 추적 선)
+            const target = balls.find(b => b !== this);
+            if (target && target.hp > 0) {
+                ctx.strokeStyle = '#fff';
+                ctx.lineWidth = this.laserActiveFrame * 2; // 점점 가늘어지는 효과
+                ctx.shadowColor = this.color;
+                ctx.shadowBlur = 20;
+                
+                ctx.beginPath();
+                ctx.moveTo(this.x, this.y);
+                ctx.lineTo(target.x, target.y);
+                ctx.stroke();
+                
+                // 그래픽 초기화
+                ctx.shadowBlur = 0;
+            }
+        }
+    }
+
+    update() {
+        if (this.hp <= 0) return;
+
+        // 이동 로직
+        this.x += this.vx;
+        this.y += this.vy;
+
+        // 벽 충돌
+        if (this.x - this.radius < 0 || this.x + this.radius > canvas.width) {
+            this.vx *= -1;
+            this.x = this.x - this.radius < 0 ? this.radius : canvas.width - this.radius;
+        }
+        if (this.y - this.radius < 0 || this.y + this.radius > 600) {
+            this.vy *= -1;
+            this.y = this.y - this.radius < 0 ? this.radius : 600 - this.radius;
+        }
+
+        // 스킬 타이머 상승
+        this.skillTimer++;
+
+        // --- 캐릭터별 스킬 트리거 및 메커니즘 업데이트 ---
+        const target = balls.find(b => b !== this);
+
+        if (this.type === 'laser') {
+            if (this.laserActiveFrame > 0) this.laserActiveFrame--;
+
+            if (this.skillTimer >= this.skillCooldown) {
+                if (target && target.hp > 0) {
+                    target.hp = Math.max(0, target.hp - 10); // 10 대미지
+                    this.laserActiveFrame = 10; // 10프레임 동안 레이저 연출 유지
+                    this.skillTimer = 0;        // 쿨타임 초기화
+                    
+                    // 타격감 연결
+                    freezeFrames = 8;
+                    triggerShake(10, 12);
+                }
+            }
+        } 
+        
+        else if (this.type === 'sword') {
+            if (this.swordHitCooldown > 0) this.swordHitCooldown--;
+            if (this.swordBoostTimer > 0) {
+                this.swordBoostTimer--;
+                this.swordSpeed = 0.18; // 가속 스킬 사용 중 속도 (기본의 3배 이상)
+            } else {
+                this.swordSpeed = 0.05; // 기본 회전 속도
+            }
+
+            // 칼날 회전각 업데이트
+            this.swordAngle += this.swordSpeed;
+
+            // 7초마다 스킬 발동 (2초 동안 칼날 극대 가속)
+            if (this.skillTimer >= this.skillCooldown) {
+                this.swordBoostTimer = 2 * 60; // 2초 유지
+                this.skillTimer = 0;
+            }
+
+            // 칼날 충돌 판정 검사
+            if (target && target.hp > 0 && this.swordHitCooldown === 0) {
+                const swordX = this.x + Math.cos(this.swordAngle) * this.swordDistance;
+                const swordY = this.y + Math.sin(this.swordAngle) * this.swordDistance;
+                
+                const sDx = target.x - swordX;
+                const sDy = target.y - swordY;
+                const sDist = Math.sqrt(sDx * sDx + sDy * sDy);
+
+                // 칼날 중심과 상대 공 중심 사이 거리가 (상대 반지름 + 칼날 크기) 미만일 때 타격
+                if (sDist < target.radius + this.swordRadius - 10) {
+                    target.hp = Math.max(0, target.hp - 5); // 5 대미지
+                    this.swordHitCooldown = 30; // 0.5초간 타격 면역 (무한 다단히트 분쇄 방지)
+                    
+                    triggerShake(6, 6);
+                }
+            }
+        }
+    }
+
+    normalizeSpeed() {
+        const currentSpeed = Math.sqrt(this.vx * this.vx + this.vy * this.vy);
+        if (currentSpeed !== 0) {
+            this.vx = (this.vx / currentSpeed) * BASE_SPEED;
+            this.vy = (this.vy / currentSpeed) * BASE_SPEED;
+        }
+    }
+}
+
+function triggerShake(duration, intensity) {
+    shakeDuration = duration;
+    shakeIntensity = intensity;
+}
+
+function checkCollision(ball1, ball2) {
+    if (ball1.hp <= 0 || ball2.hp <= 0) return;
+
+    const dx = ball2.x - ball1.x;
+    const dy = ball2.y - ball1.y;
+    const distance = Math.sqrt(dx * dx + dy * dy);
+
+    if (distance < ball1.radius + ball2.radius) {
+        // 공 본체끼리 부딪혔을 때는 대미지를 주지 않음 (요청 사항 반영)
+        freezeFrames = 12;
+        triggerShake(12, 10);
+
+        const overlap = (ball1.radius + ball2.radius) - distance;
+        const nx = dx / distance;
+        const ny = dy / distance;
+
+        ball1.x -= nx * overlap / 2;
+        ball1.y -= ny * overlap / 2;
+        ball2.x += nx * overlap / 2;
+        ball2.y += ny * overlap / 2;
+
+        const kx = ball1.vx - ball2.vx;
+        const ky = ball1.vy - ball2.vy;
+        const p = 2 * (nx * kx + ny * ky) / 2;
+
+        ball1.vx -= p * nx;
+        ball1.vy -= p * ny;
+        ball2.vx += p * nx;
+        ball2.vy += p * ny;
+
+        ball1.normalizeSpeed();
+        ball2.normalizeSpeed();
+    }
+}
+
+function drawUI() {
+    ctx.strokeStyle = '#444';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(0, 600);
+    ctx.lineTo(canvas.width, 600);
+    ctx.stroke();
+
+    const redBall = balls.find(b => b.team === 'red');
+    const blueBall = balls.find(b => b.team === 'blue');
+
+    ctx.fillStyle = '#fff';
+    ctx.font = 'bold 16px sans-serif';
+    ctx.fillText(`RED [${redBall.type.toUpperCase()}] HP: ${redBall.hp}`, 30, 630);
+    
+    ctx.fillStyle = '#333';
+    ctx.fillRect(30, 645, 220, 20);
+    ctx.fillStyle = teamColors.red;
+    ctx.fillRect(30, 645, (redBall.hp / redBall.maxHp) * 220, 20);
+
+    ctx.fillStyle = '#fff';
+    ctx.textAlign = 'right';
+    ctx.fillText(`BLUE [${blueBall.type.toUpperCase()}] HP: ${blueBall.hp}`, canvas.width - 30, 630);
+    ctx.textAlign = 'left';
+    
+    ctx.fillStyle = '#333';
+    ctx.fillRect(canvas.width - 250, 645, 220, 20);
+    ctx.fillStyle = teamColors.blue;
+    ctx.fillRect(canvas.width - 250, 645, (blueBall.hp / blueBall.maxHp) * 220, 20);
+
+    if (redBall.hp <= 0 || blueBall.hp <= 0) {
+        gameActive = false;
+        ctx.fillStyle = 'rgba(0, 0, 0, 0.7)';
+        ctx.fillRect(0, 0, canvas.width, 600);
+
+        ctx.fillStyle = '#fff';
+        ctx.font = 'bold 40px sans-serif';
+        ctx.textAlign = 'center';
+        
+        if (redBall.hp === 0 && blueBall.hp === 0) {
+            ctx.fillText('무승부! (DRAW)', canvas.width / 2, 300);
+        } else if (redBall.hp <= 0) {
+            ctx.fillText('블루팀 승리! (BLUE WIN)', canvas.width / 2, 300);
+        } else {
+            ctx.fillText('레드팀 승리! (RED WIN)', canvas.width / 2, 300);
+        }
+        
+        ctx.textAlign = 'left';
+        
+        menuOverlay.style.display = 'flex';
+        startBtn.innerText = '다시 시작';
+    }
+}
+
+function startGame() {
+    const redType = document.getElementById('redCharSelect').value;
+    const blueType = document.getElementById('blueCharSelect').value;
+
+    balls = [
+        new Ball(120, 300, teamColors.red, 'red', redType),
+        new Ball(480, 300, teamColors.blue, 'blue', blueType)
+    ];
+    
+    gameActive = true;
+    menuOverlay.style.display = 'none';
+}
+
+function animate() {
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+    ctx.save(); 
+    if (shakeDuration > 0) {
+        const dx = (Math.random() - 0.5) * 2 * shakeIntensity;
+        const dy = (Math.random() - 0.5) * 2 * shakeIntensity;
+        ctx.translate(dx, dy);
+        shakeDuration--;
+    }
+
+    if (gameActive) {
+        if (freezeFrames > 0) {
+            freezeFrames--;
+        } else {
+            checkCollision(balls[0], balls[1]);
+            balls.forEach(ball => ball.update());
+        }
+    }
+
+    balls.forEach(ball => ball.draw());
+    
+    if (balls.length > 0 && gameActive === true || (balls.length > 0 && freezeFrames > 0)) {
+        drawUI();
+    }
+
+    ctx.restore(); 
+
+    requestAnimationFrame(animate);
+}
+
+animate();
+</script>
+</body>
+</html>
